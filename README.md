@@ -39,7 +39,7 @@ Windows: import `.ovpn` profiles, connect/disconnect, manage credentials.
 sudo pacman -S --needed openvpn networkmanager-openvpn
 
 # 2. Install the plugin:
-omarchy plugin add https://github.com/YOUR_USER/omarchy-vpn-manager.git --enable
+omarchy plugin add https://github.com/rosonkhadka/omarchy-vpn.git --enable
 
 # 3. Optional: CLI helper
 ln -sf ~/.config/omarchy/plugins/vpn-manager/omarchy-vpn-import ~/.local/bin/
