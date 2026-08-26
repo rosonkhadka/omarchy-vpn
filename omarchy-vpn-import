@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Import an .ovpn file into NetworkManager and (optionally) store credentials.
+#
+# Usage:
+#   omarchy-vpn-import <file.ovpn> [username] [password] [private-key-password]
+#
+# The profile appears in the vpn-manager bar widget once imported.
+#
+# NOTE: nm-openvpn expects HYPHENATED names: cert-pass (secret) and
+# cert-pass-flags (data key). "certpass" is silently ignored, which makes NM
+# request an extra secret interactively at connect time and fail headlessly.
+set -euo pipefail
+
+if [[ $# -lt 1 ]]; then
+  echo "Usage: omarchy-vpn-import <file.ovpn> [username] [password] [key-password]" >&2
+  exit 1
+fi
+
+file=$1
+[[ -f $file ]] || { echo "File not found: $file" >&2; exit 1; }
+
+user=${2:-}
+pass=${3:-}
+keypass=${4:-}
+
+echo ">> Importing '$file' into NetworkManager"
+nmcli connection import type openvpn file "$file"
+
+# nmcli names the connection after the file (minus extension). If that name
+# was taken, find the newest openvpn-type connection instead.
+name=$(basename "$file")
+name=${name%.*}
+if ! nmcli -g NAME connection show "$name" >/dev/null 2>&1; then
+  name=$(nmcli -t -f NAME,TYPE connection show \
+    | grep ':vpn:' | tail -1 | cut -d: -f1)
+fi
+
+if [[ -n $user ]]; then
+  echo ">> Setting username"
+  nmcli connection modify "$name" vpn.user-name "$user"
+fi
+
+# Secrets must come from the stored connection, not an interactive agent.
+nmcli connection modify "$name" +vpn.data 'password-flags=0'
+nmcli connection modify "$name" +vpn.data 'cert-pass-flags=0'
+# 2 = not-required; avoids interactive OTP prompts on OTP-less servers.
+nmcli connection modify "$name" +vpn.data 'challenge-response-flags=2'
+
+# Relax TLS so modern clients can talk to older OpenVPN servers (RouterOS,
+# old pfSense, ...). Harmless against up-to-date servers.
+nmcli connection modify "$name" +vpn.data 'tls-version-min=1.0'
+nmcli connection modify "$name" +vpn.data 'tls-cipher=DEFAULT:@SECLEVEL=0'
+
+secret_parts=()
+[[ -n $pass ]] && secret_parts+=("password=$pass")
+[[ -n $keypass ]] && secret_parts+=("cert-pass=$keypass")
+
+if (( ${#secret_parts[@]} > 0 )); then
+  echo ">> Storing secrets in /etc/NetworkManager/system-connections (root-only readable)"
+  # nmcli takes multiple secrets as ONE comma-separated argument.
+  nmcli connection modify "$name" vpn.secrets "$(IFS=,; echo "${secret_parts[*]}")"
+fi
+
+echo ">> Imported as '$name'"
+echo "   It should appear in the VPN bar widget within a few seconds."
+echo "   Toggle from the bar (right-click), or:"
+echo "     omarchy-shell vpn-manager.control toggleVpn"

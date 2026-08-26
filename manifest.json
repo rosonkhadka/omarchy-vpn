@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "vpn-manager",
+  "name": "VPN",
+  "version": "1.0.0",
+  "author": "Roshan",
+  "license": "MIT",
+  "description": "OpenVPN (via NetworkManager) status, connect/disconnect toggle, and credential management in the Omarchy bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "VPN",
+    "description": "Toggle OpenVPN connections and manage their username/password.",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 10
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 5,
+        "max": 3600,
+        "step": 5,
+        "defaultValue": 10
+      }
+    ]
+  }
+}
