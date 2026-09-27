@@ -58,6 +58,17 @@ nmcli connection modify "$name" +vpn.data 'challenge-response-flags=2'
 nmcli connection modify "$name" +vpn.data 'tls-version-min=1.0'
 nmcli connection modify "$name" +vpn.data 'tls-cipher=DEFAULT:@SECLEVEL=0'
 
+# OpenVPN >= 2.6 ignores `--cipher` during cipher negotiation (it negotiates
+# GCM-only by default). Servers that only speak a legacy cipher (e.g.
+# RouterOS with AES-128-CBC) RST the handshake unless we offer it, so mirror
+# the profile's cipher into data-ciphers when it isn't a modern AEAD cipher.
+src_cipher=$(grep -Ei '^[[:space:]]*cipher[[:space:]]+[^[:space:]]+' "$file" | awk '{print $NF}' | tail -1 || true)
+case "$src_cipher" in
+  ""|AES-256-GCM|AES-128-GCM|CHACHA20-POLY1305) ;;
+  *) echo ">> Offering legacy data cipher $src_cipher for older servers"
+     nmcli connection modify "$name" +vpn.data "data-ciphers = $src_cipher" ;;
+esac
+
 secret_parts=()
 [[ -n $pass ]] && secret_parts+=("password=$pass")
 [[ -n $keypass ]] && secret_parts+=("cert-pass=$keypass")

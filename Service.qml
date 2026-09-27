@@ -249,6 +249,11 @@ Item {
       "nmcli connection modify " + Util.shellQuote(safe) + " +vpn.data \"tls-version-min = 1.0\"",
       "(nmcli connection modify " + Util.shellQuote(safe) + " -vpn.data tls-cipher) >/dev/null 2>&1 || true",
       "nmcli connection modify " + Util.shellQuote(safe) + " +vpn.data \"tls-cipher = DEFAULT:@SECLEVEL=0\"",
+      // OpenVPN >= 2.6 ignores `--cipher` during negotiation (GCM-only
+      // defaults); old servers speaking a legacy cipher RST the handshake
+      // unless it is offered via data-ciphers.
+      "OLD_CIPHER=$(grep -Ei '^[[:space:]]*cipher[[:space:]]+[^[:space:]]+' " + tmpQ + " | awk '{print $NF}' | tail -1 || true)",
+      "case \"$OLD_CIPHER\" in ''|AES-256-GCM|AES-128-GCM|CHACHA20-POLY1305) ;; *) nmcli connection modify " + Util.shellQuote(safe) + " +vpn.data \"data-ciphers = $OLD_CIPHER\" ;; esac",
       "nmcli connection modify " + Util.shellQuote(safe) + " vpn.user-name " + u,
       "mkdir -p " + rootQ + "/" + Util.shellQuote(safe),
       "mv " + tmpQ + " " + rootQ + "/" + Util.shellQuote(safe) + "/profile.ovpn",
