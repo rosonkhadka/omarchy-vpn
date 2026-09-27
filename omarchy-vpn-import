@@ -28,11 +28,18 @@ nmcli connection import type openvpn file "$file"
 
 # nmcli names the connection after the file (minus extension). If that name
 # was taken, find the newest openvpn-type connection instead.
+# NOTE: `nmcli connection show <name>` (no -g) is the correct existence check;
+# `-g NAME` is invalid here (-g only accepts property names like vpn.user-name).
 name=$(basename "$file")
 name=${name%.*}
-if ! nmcli -g NAME connection show "$name" >/dev/null 2>&1; then
+if ! nmcli connection show "$name" >/dev/null 2>&1; then
+  # TYPE shows as `vpn` at end-of-line, so anchor the match (':vpn:' never matches).
   name=$(nmcli -t -f NAME,TYPE connection show \
-    | grep ':vpn:' | tail -1 | cut -d: -f1)
+    | grep ':vpn$' | tail -1 | cut -d: -f1)
+fi
+if [[ -z $name ]]; then
+  echo "Could not determine the imported connection name" >&2
+  exit 1
 fi
 
 if [[ -n $user ]]; then
