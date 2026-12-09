@@ -5,11 +5,13 @@ import qs.Commons
 
 // Backend for the roshan.vpn bar widget.
 //
-// Profiles live in ~/.local/share/omarchy/vpn/<ProfileName>/profile.ovpn
-// (one directory per profile). Importing copies the user's .ovpn there,
-// strips any external auth-user-pass credential-file reference, imports it
-// into NetworkManager (connection id = profile name) and stores secrets
-// root-protected in /etc/NetworkManager/system-connections.
+// Profiles live in ~/.local/share/omarchy/vpn/<ProfileName>/ (one directory per
+// profile): profile.ovpn plus, when given, password / cert-pass (mode 600).
+// Importing copies the user's .ovpn there, strips any external auth-user-pass
+// credential-file reference, and imports it into NetworkManager (connection id
+// = profile name). Secrets are passed to nmcli via passwd-file at connect time
+// (NetworkManager will not let the plugin use secrets a normal user stored on
+// the connection — they are treated as agent-owned and no agent exists here).
 //
 // nm-openvpn expects HYPHENATED secret names: cert-pass / cert-pass-flags.
 Item {
@@ -76,6 +78,27 @@ Item {
     var s = String(displayName || "").trim()
     s = s.replace(/[\s\/\\:*?"<>|]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "")
     return s.substring(0, 64)
+  }
+
+  // Activate <name>, feeding any stored credentials through a passwd-file.
+  //
+  // NetworkManager will not hand the nm-openvpn plugin a VPN secret that a
+  // normal user stored on the connection: such secrets are treated as
+  // agent-owned, and with no secret agent present the activation dies with
+  // "No valid secrets". Secrets we keep ourselves (profile dir, mode 600) are
+  // therefore passed explicitly at connect time; if the profile has none we
+  // fall back to reading any secrets stored on the NetworkManager connection.
+  function connectScript(name) {
+    var dir = Util.shellQuote(vpnRoot + "/" + name)
+    var n = Util.shellQuote(name)
+    return [
+      "pwfile=$(mktemp)",
+      "trap 'rm -f \"$pwfile\"' EXIT",
+      "if [ -s " + dir + "/password ]; then printf 'vpn.secrets.password:%s\\n' \"$(cat " + dir + "/password)\" >> \"$pwfile\"; fi",
+      "if [ -s " + dir + "/cert-pass ]; then printf 'vpn.secrets.cert-pass:%s\\n' \"$(cat " + dir + "/cert-pass)\" >> \"$pwfile\"; fi",
+      "if [ ! -s \"$pwfile\" ]; then nmcli -s -g vpn.secrets connection show " + n + " 2>/dev/null | tr ',' '\\n' | sed -n 's/^ *\\(password\\|cert-pass\\) *= *\\(.*\\)$/vpn.secrets.\\1:\\2/p' > \"$pwfile\" || true; fi",
+      "if [ -s \"$pwfile\" ]; then nmcli --wait 45 connection up " + n + " passwd-file \"$pwfile\"; else nmcli --wait 45 connection up " + n + "; fi"
+    ].join("\n")
   }
 
   function profileByName(name) {
@@ -200,8 +223,11 @@ Item {
     var p = profileByName(name)
     var wantConnect = !(p && p.active)
     _desired = wantConnect ? 1 : 0
-    runAction(["nmcli", "--wait", "45", "connection", wantConnect ? "up" : "down", name],
-              wantConnect ? ("Connecting to " + name + "…") : ("Disconnecting " + name + "…"))
+    if (wantConnect)
+      runAction(["bash", "-c", connectScript(name)], "Connecting to " + name + "…")
+    else
+      runAction(["nmcli", "--wait", "45", "connection", "down", name],
+                "Disconnecting " + name + "…")
   }
 
   function runAction(cmd, label) {
@@ -237,6 +263,15 @@ Item {
       // Strip any external credential-file reference: NM stores its own secrets.
       "sed -E 's|^[[:space:]]*auth-user-pass[[:space:]].*|auth-user-pass|' " + src + " > " + tmpQ,
       "trap 'rm -f " + tmpQ + "' EXIT",
+      // Replace semantics: `nmcli connection import` ALWAYS creates a new
+      // connection, even when one with the same id already exists. Re-importing
+      // a name would therefore pile up duplicate NM connections, after which
+      // every name-based nmcli call is ambiguous ("There is another connection
+      // with the name ..."). Drop any existing connection(s) with this exact
+      // name first, deleting by UUID so the match stays unambiguous.
+      "nmcli -t -f UUID,NAME connection show | while IFS=: read -r _uuid _name; do",
+      "  if [ \"$_name\" = " + Util.shellQuote(safe) + " ]; then nmcli connection delete uuid \"$_uuid\" >/dev/null; fi",
+      "done",
       "nmcli connection import type openvpn file " + tmpQ,
       "(nmcli connection modify " + Util.shellQuote(safe) + " -vpn.data password-flags) >/dev/null 2>&1 || true",
       "nmcli connection modify " + Util.shellQuote(safe) + " +vpn.data \"password-flags = 0\"",
@@ -257,18 +292,17 @@ Item {
       "nmcli connection modify " + Util.shellQuote(safe) + " vpn.user-name " + u,
       "mkdir -p " + rootQ + "/" + Util.shellQuote(safe),
       "mv " + tmpQ + " " + rootQ + "/" + Util.shellQuote(safe) + "/profile.ovpn",
-      "trap - EXIT",
-      "echo IMPORT_OK"
+      "trap - EXIT"
     ]
 
-    var secretParts = []
+    // Persist secrets in the profile dir (mode 600) for headless re-connect;
+    // see connectScript() for why NetworkManager's own storage is not enough.
+    var dirQ = rootQ + "/" + Util.shellQuote(safe)
+    steps.push("umask 077")
     if (String(password || "") !== "")
-      secretParts.push("password=" + String(password))
+      steps.push("printf '%s' " + Util.shellQuote(String(password)) + " > " + dirQ + "/password")
     if (String(keyPassword || "") !== "")
-      secretParts.push("cert-pass=" + String(keyPassword))
-    if (secretParts.length > 0)
-      steps.push("nmcli connection modify " + Util.shellQuote(safe) +
-                 " vpn.secrets " + Util.shellQuote(secretParts.join(",")))
+      steps.push("printf '%s' " + Util.shellQuote(String(keyPassword)) + " > " + dirQ + "/cert-pass")
     steps.push("echo IMPORT_OK")
 
     _pendingImportName = safe
@@ -288,7 +322,12 @@ Item {
     _pendingDeleteName = String(name)
     var script = [
       "set -e",
-      "nmcli connection delete " + Util.shellQuote(name),
+      // Delete by UUID matching the exact name, so legacy duplicate
+      // connections sharing the name are all removed and the delete never
+      // fails on an ambiguous name match.
+      "nmcli -t -f UUID,NAME connection show | while IFS=: read -r _uuid _name; do",
+      "  if [ \"$_name\" = " + Util.shellQuote(name) + " ]; then nmcli connection delete uuid \"$_uuid\" >/dev/null; fi",
+      "done",
       "rm -rf " + Util.shellQuote(vpnRoot + "/" + name),
       "echo DELETE_OK"
     ].join("\n")
@@ -298,9 +337,9 @@ Item {
     savedMessage = ""
   }
 
-  // Store username + password (+ optional encrypted-key password) on the NM
-  // connection. Secrets land in /etc/NetworkManager/system-connections which
-  // is root-only readable.
+  // Store the username on the NM connection and the password (+ optional
+  // encrypted-key password) in the profile dir (mode 600), where connectScript
+  // picks them up. An empty field leaves the stored secret unchanged.
   function saveCredentials(username, password, keyPassword) {
     if (!installed || selectedProfile === "" || saveProcess.running) return
     var p = Util.shellQuote(selectedProfile)
@@ -313,13 +352,15 @@ Item {
       "(nmcli connection modify " + p + " -vpn.data cert-pass-flags) >/dev/null 2>&1 || true",
       "nmcli connection modify " + p + " +vpn.data \"cert-pass-flags = 0\""
     ]
-    var secretParts = []
+    // Secrets live in the profile dir (mode 600) and are supplied to nmcli via
+    // passwd-file at connect time. An empty field keeps the stored value.
+    var dirQ = Util.shellQuote(vpnRoot + "/" + selectedProfile)
+    steps.push("mkdir -p " + dirQ)
+    steps.push("umask 077")
     if (String(password || "") !== "")
-      secretParts.push("password=" + String(password))
+      steps.push("printf '%s' " + Util.shellQuote(String(password)) + " > " + dirQ + "/password")
     if (String(keyPassword || "") !== "")
-      secretParts.push("cert-pass=" + String(keyPassword))
-    if (secretParts.length > 0)
-      steps.push("nmcli connection modify " + p + " vpn.secrets " + Util.shellQuote(secretParts.join(",")))
+      steps.push("printf '%s' " + Util.shellQuote(String(keyPassword)) + " > " + dirQ + "/cert-pass")
     steps.push("echo SAVE_OK")
 
     saveProcess.command = ["bash", "-c", steps.join("\n")]

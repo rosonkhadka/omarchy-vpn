@@ -499,7 +499,7 @@ Panel {
 
               Text {
                 width: parent.width
-                text: "Secrets are stored in /etc/NetworkManager/system-connections (root-only)."
+                text: "Password / key password are stored in the profile folder (mode 600) and passed to nmcli on connect."
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption

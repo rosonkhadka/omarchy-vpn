@@ -23,15 +23,29 @@ user=${2:-}
 pass=${3:-}
 keypass=${4:-}
 
+# nmcli names the connection after the file (minus extension).
+name=$(basename "$file")
+name=${name%.*}
+
+# Replace semantics: `nmcli connection import` ALWAYS creates a new connection,
+# even when one with the same id already exists, so re-importing a name would
+# pile up duplicate NM connections and make every later name-based nmcli call
+# ambiguous ("There is another connection with the name ..."). Remove any
+# existing connection(s) with this exact name first, deleting by UUID.
+while IFS=: read -r _uuid _name; do
+  if [[ $_name == "$name" ]]; then
+    echo ">> Replacing existing connection '$name' (${_uuid})"
+    nmcli connection delete uuid "$_uuid" >/dev/null
+  fi
+done < <(nmcli -t -f UUID,NAME connection show)
+
 echo ">> Importing '$file' into NetworkManager"
 nmcli connection import type openvpn file "$file"
 
-# nmcli names the connection after the file (minus extension). If that name
-# was taken, find the newest openvpn-type connection instead.
+# Fallback: if NM did not use the expected name, find the newest openvpn-type
+# connection instead.
 # NOTE: `nmcli connection show <name>` (no -g) is the correct existence check;
 # `-g NAME` is invalid here (-g only accepts property names like vpn.user-name).
-name=$(basename "$file")
-name=${name%.*}
 if ! nmcli connection show "$name" >/dev/null 2>&1; then
   # TYPE shows as `vpn` at end-of-line, so anchor the match (':vpn:' never matches).
   name=$(nmcli -t -f NAME,TYPE connection show \

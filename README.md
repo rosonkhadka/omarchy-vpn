@@ -14,12 +14,19 @@ Windows: import `.ovpn` profiles, connect/disconnect, manage credentials.
 - **Profiles vault** — each profile is stored at
   `~/.local/share/omarchy/vpn/<ProfileName>/profile.ovpn`; the path is shown in the panel
 - **Add / delete profiles** with click-twice delete confirmation
+- **Re-import = replace**: importing a name that already exists removes the old
+  NetworkManager connection(s) first, so re-importing never piles up duplicate
+  connections (which would make `nmcli` name lookups ambiguous and print a
+  "There is another connection with the name …" warning)
 - **Credentials editor** per profile (collapsed by default)
-- Profiles are managed through **NetworkManager**, so secrets live root-only in
-  `/etc/NetworkManager/system-connections` and VPNs survive reboots
+- Profiles are managed through **NetworkManager** (connections survive reboots);
+  the password / private-key password are kept in the profile folder
+  (`~/.local/share/omarchy/vpn/<Name>/`, mode 600) and handed to `nmcli` via a
+  `passwd-file` on connect, so no GUI secret agent is required
 - Auto-fixes common OpenVPN/NM pain:
   - strips external `auth-user-pass <file>` credential-file references
-  - sets `password-flags`/`cert-pass-flags = 0` so no GUI secret agent is needed
+  - sets `password-flags`/`cert-pass-flags` so connect works headlessly without
+    a secret agent (secrets supplied at activation)
   - `challenge-response-flags = 2` (no interactive OTP prompt on OTP-less servers)
   - legacy TLS options (`tls-version-min 1.0`, `SECLEVEL=0`) for older servers
     (MikroTik/RouterOS, old pfSense…)
@@ -89,11 +96,13 @@ omarchy-vpn-import ~/path/to/config.ovpn [username] [password] [key-password]
 
 ```
 ~/.local/share/omarchy/vpn/<ProfileName>/profile.ovpn   <- your .ovpn copies
+~/.local/share/omarchy/vpn/<ProfileName>/password       <- optional, mode 600
+~/.local/share/omarchy/vpn/<ProfileName>/cert-pass      <- optional, mode 600
         |
         v  nmcli connection import type openvpn file ...
-/etc/NetworkManager/system-connections/<ProfileName>    <- connection + secrets (root-only)
+/etc/NetworkManager/system-connections/<ProfileName>    <- connection (network config)
         |
-        v  nmcli --wait 45 connection up/down <name>
+        v  nmcli --wait 45 connection up <name> passwd-file <tmp>   (secrets in)
 OpenVPN tunnel (tun0)
 ```
 
